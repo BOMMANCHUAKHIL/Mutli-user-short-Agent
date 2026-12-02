@@ -1,94 +1,71 @@
+
 name: Shorts cycle
 
 on:
+  workflow_dispatch:
   schedule:
     - cron: "7,22,37,52 * * * *"
-  workflow_dispatch: {}
+
+permissions:
+  contents: read
 
 concurrency:
   group: shorts-cycle
   cancel-in-progress: false
-  queue: max
 
 jobs:
-  run:
+  shorts:
     runs-on: ubuntu-latest
-    timeout-minutes: 30          # was 90; with step timeouts this is plenty
+    timeout-minutes: 30
+
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      MASTER_ENCRYPTION_KEY: ${{ secrets.MASTER_ENCRYPTION_KEY }}
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Restore music rotation state
-        uses: actions/cache@v4
-        with:
-          path: output/state.json
-          key: music-state
-          restore-keys: |
-            music-state
-
-      - uses: actions/setup-python@v5
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
 
-      - name: System packages (ffmpeg + fonts + chromium runtime libs)
-        timeout-minutes: 8
-        env:
-          DEBIAN_FRONTEND: noninteractive
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            ffmpeg \
-            fonts-noto-core fonts-noto-color-emoji fonts-dejavu-core \
-            libnss3 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
-            libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64
+          sudo apt-get install -y ffmpeg fonts-liberation
 
-      - name: Python packages
-        timeout-minutes: 20
-        run: pip install -r requirements.txt
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
-      - name: Install Playwright Chromium binary
-        timeout-minutes: 5
-        run: python -m playwright install chromium
-
-      - name: Compare encryption keys
-        env:
-          MASTER_ENCRYPTION_KEY: ${{ secrets.MASTER_ENCRYPTION_KEY }}
-          LOCAL_MASTER_KEY: ${{ secrets.LOCAL_MASTER_KEY }}
+      - name: Validate encryption configuration
         run: |
           python - <<'PY'
           import os
-          import hmac
           from cryptography.fernet import Fernet
 
-          github_key = os.getenv("MASTER_ENCRYPTION_KEY", "").strip()
-          local_key = os.getenv("LOCAL_MASTER_KEY", "").strip()
+          key = os.environ.get("MASTER_ENCRYPTION_KEY", "").strip()
 
-          for name, key in [
-              ("GitHub key", github_key),
-              ("Local key", local_key)
-          ]:
-              try:
-                  Fernet(key.encode())
-                  print(f"{name}: VALID")
-              except Exception:
-                  print(f"{name}: INVALID")
+          if not key:
+              raise SystemExit(
+                  "ERROR: GitHub secret MASTER_ENCRYPTION_KEY is missing."
+              )
 
-          if github_key and local_key:
-              print("Keys match:", hmac.compare_digest(github_key, local_key))
+          try:
+              Fernet(key.encode("utf-8"))
+          except Exception:
+              raise SystemExit(
+                  "ERROR: MASTER_ENCRYPTION_KEY is not a valid Fernet key."
+              )
+
+          print("Encryption key format: VALID")
+          print("Encryption key value: NOT DISPLAYED")
           PY
 
-      - name: Run all active users
-        timeout-minutes: 15
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          MASTER_ENCRYPTION_KEY: ${{ secrets.MASTER_ENCRYPTION_KEY }}
-          ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
+      - name: Run Shorts generator
         run: python main.py
-      - name: Diagnose scheduled trigger
-        run: |
-          echo "Event: $GITHUB_EVENT_NAME"
-          echo "UTC time: $(date -u)"
-          echo "India time: $(TZ=Asia/Kolkata date)"
-          echo "Branch: $GITHUB_REF"
-          echo "Commit: $GITHUB_SHA"

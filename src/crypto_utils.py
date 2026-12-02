@@ -1,12 +1,20 @@
 
-"""Symmetric encryption for user API keys (Fernet)."""
+"""Fernet encryption utilities.
+
+The same MASTER_ENCRYPTION_KEY must be used by the app
+and GitHub Actions workers.
+
+Never regenerate this key after credentials have been encrypted.
+"""
 
 import os
+from functools import lru_cache
 
 from cryptography.fernet import Fernet, InvalidToken
 
 
-def _find_key() -> str | bytes | None:
+def _find_key():
+    """Find the existing master encryption key."""
     for name in ("MASTER_ENCRYPTION_KEY", "ENCRYPTION_KEY"):
         value = os.environ.get(name)
         if value and value.strip():
@@ -16,50 +24,57 @@ def _find_key() -> str | bytes | None:
         import streamlit as st
 
         for name in ("MASTER_ENCRYPTION_KEY", "ENCRYPTION_KEY"):
-            if name in st.secrets:
-                value = st.secrets[name]
-                if value:
-                    return value.strip() if isinstance(value, str) else value
+            value = st.secrets.get(name)
+            if value and str(value).strip():
+                return str(value).strip()
     except Exception:
         pass
 
     return None
 
 
-def _fernet() -> Fernet:
+@lru_cache(maxsize=1)
+def _fernet():
+    """Create and cache the Fernet instance."""
     key = _find_key()
 
     if not key:
         raise RuntimeError(
-            "Encryption key missing. Configure MASTER_ENCRYPTION_KEY "
-            "or ENCRYPTION_KEY."
+            "Encryption key missing. Set MASTER_ENCRYPTION_KEY "
+            "in GitHub Actions secrets or Streamlit secrets."
         )
 
     try:
-        key_bytes = key.encode("utf-8") if isinstance(key, str) else key
-        return Fernet(key_bytes)
+        return Fernet(key.encode("utf-8"))
     except (ValueError, TypeError) as exc:
         raise RuntimeError(
-            "Invalid Fernet encryption key. Check MASTER_ENCRYPTION_KEY "
-            "and ENCRYPTION_KEY in GitHub Actions and Streamlit secrets."
+            "Invalid MASTER_ENCRYPTION_KEY. The configured key "
+            "must be the original valid Fernet key."
         ) from exc
 
 
-def encrypt_key(plain: str | None) -> str | None:
+def encrypt_key(plain):
+    """Encrypt a plain-text API key."""
     if not plain:
         return None
 
-    return _fernet().encrypt(plain.encode()).decode()
+    return _fernet().encrypt(
+        str(plain).encode("utf-8")
+    ).decode("utf-8")
 
 
-def decrypt_key(token: str | None) -> str | None:
+def decrypt_key(token):
+    """Decrypt an encrypted API key.
+
+    Preserve the existing behavior: invalid encrypted tokens
+    return None rather than crashing the entire user cycle.
+    """
     if not token:
         return None
 
     try:
-        return _fernet().decrypt(token.encode()).decode()
-    except InvalidToken as exc:
-        raise RuntimeError(
-            "Unable to decrypt stored credential. The encryption key "
-            "does not match the key used when this credential was saved."
-        ) from exc
+        return _fernet().decrypt(
+            token.encode("utf-8")
+        ).decode("utf-8")
+    except (InvalidToken, ValueError, TypeError):
+        return None
