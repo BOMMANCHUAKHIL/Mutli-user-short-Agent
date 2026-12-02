@@ -50,12 +50,40 @@ jobs:
         timeout-minutes: 5
         run: python -m playwright install chromium
 
+      - name: Compare encryption keys
+        env:
+          MASTER_ENCRYPTION_KEY: ${{ secrets.MASTER_ENCRYPTION_KEY }}
+          LOCAL_MASTER_KEY: ${{ secrets.LOCAL_MASTER_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          import hmac
+          from cryptography.fernet import Fernet
+
+          github_key = os.getenv("MASTER_ENCRYPTION_KEY", "").strip()
+          local_key = os.getenv("LOCAL_MASTER_KEY", "").strip()
+
+          for name, key in [
+              ("GitHub key", github_key),
+              ("Local key", local_key)
+          ]:
+              try:
+                  Fernet(key.encode())
+                  print(f"{name}: VALID")
+              except Exception:
+                  print(f"{name}: INVALID")
+
+          if github_key and local_key:
+              print("Keys match:", hmac.compare_digest(github_key, local_key))
+          PY
+
       - name: Run all active users
         timeout-minutes: 15
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           MASTER_ENCRYPTION_KEY: ${{ secrets.MASTER_ENCRYPTION_KEY }}
+          ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
         run: python main.py
       - name: Diagnose scheduled trigger
         run: |
