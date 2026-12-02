@@ -113,29 +113,51 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Validate encryption configuration
+
+      - name: Diagnose GitHub encryption key
+        env:
+          MASTER_ENCRYPTION_KEY: ${{ secrets.MASTER_ENCRYPTION_KEY }}
+          LOCAL_MASTER_KEY: ${{ secrets.LOCAL_MASTER_KEY }}
         run: |
           python - <<'PY'
           import os
+          import hmac
           from cryptography.fernet import Fernet
 
-          key = os.environ.get("MASTER_ENCRYPTION_KEY", "").strip()
+          github_key = os.environ.get("MASTER_ENCRYPTION_KEY", "").strip()
+          local_key = os.environ.get("LOCAL_MASTER_KEY", "").strip()
 
-          if not key:
-              raise SystemExit(
-                  "ERROR: GitHub secret MASTER_ENCRYPTION_KEY is missing."
-              )
+          print("GitHub key present:", bool(github_key))
+          print("Local reference key present:", bool(local_key))
+          print("GitHub key length:", len(github_key))
+          print("Local reference key length:", len(local_key))
+
+          if not github_key:
+              raise SystemExit("ERROR: MASTER_ENCRYPTION_KEY is missing")
 
           try:
-              Fernet(key.encode("utf-8"))
+              Fernet(github_key.encode("utf-8"))
+              print("GitHub key format: VALID")
           except Exception:
+              print("GitHub key format: INVALID")
+
+          if not local_key:
+              raise SystemExit("ERROR: LOCAL_MASTER_KEY is missing")
+
+          try:
+              Fernet(local_key.encode("utf-8"))
+              print("Local reference key format: VALID")
+          except Exception:
+              raise SystemExit("ERROR: Local reference key is invalid")
+
+          if not hmac.compare_digest(github_key, local_key):
               raise SystemExit(
-                  "ERROR: MASTER_ENCRYPTION_KEY is not a valid Fernet key."
+                  "ERROR: GitHub key does not match the original local key"
               )
 
-          print("Encryption key format: VALID")
-          print("Encryption key value: NOT DISPLAYED")
+          print("SUCCESS: GitHub key matches the original local key")
           PY
+      
 
       - name: Start live stream
         run: python live_main.py run "${{ matrix.user_id }}"
