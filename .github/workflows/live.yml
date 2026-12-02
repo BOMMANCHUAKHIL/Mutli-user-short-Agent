@@ -2,30 +2,24 @@
 name: Live streams
 
 on:
-  schedule:
-    - cron: "*/15 * * * *"
-
   workflow_dispatch:
     inputs:
       user_id:
-        description: "Optional: go live NOW for this user_id (ignores schedule)"
+        description: "Optional user ID for manual testing"
         required: false
         type: string
+
+  schedule:
+    - cron: "*/15 * * * *"
 
 permissions:
   contents: read
 
-env:
-  SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-  SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-  MASTER_ENCRYPTION_KEY: ${{ secrets.MASTER_ENCRYPTION_KEY }}
+concurrency:
+  group: live-streams
+  cancel-in-progress: false
 
 jobs:
-
-  # ==========================================
-  # JOB 1: CHECK ENCRYPTION AND PLAN USERS
-  # ==========================================
-
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -33,101 +27,81 @@ jobs:
     outputs:
       users: ${{ steps.plan.outputs.users }}
 
-    steps:
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      MASTER_ENCRYPTION_KEY: ${{ secrets.MASTER_ENCRYPTION_KEY }}
+      FORCE_USER: ${{ inputs.user_id }}
 
+    steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install "supabase>=2.0.0,<3.0.0" cryptography python-dotenv google-api-python-client google-auth google-auth-httplib2
+          pip install -r requirements.txt
 
-      # TEMPORARY DIAGNOSTIC:
-      # Compare GitHub's key against your original local key.
-      # Neither key is printed.
-
-      - name: Validate and compare encryption keys
-        env:
-          LOCAL_MASTER_KEY: ${{ secrets.LOCAL_MASTER_KEY }}
+      - name: Validate encryption configuration
         run: |
           python - <<'PY'
           import os
-          import hmac
           from cryptography.fernet import Fernet
 
-          github_key = os.getenv("MASTER_ENCRYPTION_KEY", "").strip()
-          local_key = os.getenv("LOCAL_MASTER_KEY", "").strip()
+          key = os.environ.get("MASTER_ENCRYPTION_KEY", "").strip()
 
-          if not github_key:
-              raise SystemExit("ERROR: MASTER_ENCRYPTION_KEY is missing")
-
-          if not local_key:
-              raise SystemExit("ERROR: LOCAL_MASTER_KEY is missing")
-
-          try:
-              Fernet(github_key.encode())
-              print("GitHub encryption key: VALID")
-          except Exception:
-              raise SystemExit("ERROR: GitHub encryption key is INVALID")
-
-          try:
-              Fernet(local_key.encode())
-              print("Original local encryption key: VALID")
-          except Exception:
-              raise SystemExit("ERROR: Original local encryption key is INVALID")
-
-          if not hmac.compare_digest(github_key, local_key):
+          if not key:
               raise SystemExit(
-                  "ERROR: GitHub key does not match original local key. "
-                  "Update MASTER_ENCRYPTION_KEY in GitHub Secrets."
+                  "ERROR: GitHub secret MASTER_ENCRYPTION_KEY is missing."
               )
 
-          print("Encryption keys match: YES")
-          print("Encryption configuration: SUCCESS")
+          try:
+              Fernet(key.encode("utf-8"))
+          except Exception:
+              raise SystemExit(
+                  "ERROR: MASTER_ENCRYPTION_KEY is not a valid Fernet key."
+              )
+
+          print("Encryption key format: VALID")
+          print("Encryption key value: NOT DISPLAYED")
           PY
 
-      # ==========================================
-      # FIND USERS WHO ARE DUE TO GO LIVE
-      # ==========================================
-
-      - name: Plan scheduled users
+      - name: Find users ready for live streaming
         id: plan
-        env:
-          FORCE_USER: ${{ github.event.inputs.user_id }}
-        run: python live_main.py plan
-
-  # ==========================================
-  # JOB 2: STREAM EACH USER INDEPENDENTLY
-  # ==========================================
+        run: |
+          python live_main.py plan
 
   stream:
     needs: plan
-
-    if: needs.plan.outputs.users != '' && needs.plan.outputs.users != '[]'
-
+    if: needs.plan.outputs.users != '[]' && needs.plan.outputs.users != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 230
+    timeout-minutes: 360
 
     strategy:
       fail-fast: false
       matrix:
         user_id: ${{ fromJson(needs.plan.outputs.users) }}
 
-    steps:
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      MASTER_ENCRYPTION_KEY: ${{ secrets.MASTER_ENCRYPTION_KEY }}
 
+    steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
 
       - name: Install FFmpeg
         run: |
@@ -137,38 +111,31 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install "supabase>=2.0.0,<3.0.0" cryptography python-dotenv google-api-python-client google-auth google-auth-httplib2
+          pip install -r requirements.txt
 
-      # Each matrix job validates the encryption key too.
-
-      - name: Validate encryption key
+      - name: Validate encryption configuration
         run: |
           python - <<'PY'
           import os
           from cryptography.fernet import Fernet
 
-          key = os.getenv("MASTER_ENCRYPTION_KEY", "").strip()
+          key = os.environ.get("MASTER_ENCRYPTION_KEY", "").strip()
 
           if not key:
-              raise SystemExit("ERROR: MASTER_ENCRYPTION_KEY is missing")
+              raise SystemExit(
+                  "ERROR: GitHub secret MASTER_ENCRYPTION_KEY is missing."
+              )
 
           try:
-              Fernet(key.encode())
-              print("Streaming encryption key: VALID")
+              Fernet(key.encode("utf-8"))
           except Exception:
-              raise SystemExit("ERROR: Streaming encryption key is INVALID")
+              raise SystemExit(
+                  "ERROR: MASTER_ENCRYPTION_KEY is not a valid Fernet key."
+              )
+
+          print("Encryption key format: VALID")
+          print("Encryption key value: NOT DISPLAYED")
           PY
 
-      # ==========================================
-      # START YOUTUBE LIVE
-      # ==========================================
-
-      - name: Start YouTube Live
-        run: |
-          python live_main.py run "${{ matrix.user_id }}"
-
-      - name: Report streaming result
-        if: always()
-        run: |
-          echo "User ID: ${{ matrix.user_id }}"
-          echo "Job status: ${{ job.status }}"
+      - name: Start live stream
+        run: python live_main.py run "${{ matrix.user_id }}"
