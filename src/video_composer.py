@@ -199,12 +199,19 @@ def compose_video(
     subscribe_gif_path: str | None = None,
     watermark_text: str = "",
     music_path: str | Path | None = None,
+    include_audio: bool = True,
 ) -> Path:
 
     from moviepy.editor import AudioFileClip, VideoClip, afx
 
     if not posters:
         raise ValueError("No posters supplied to compose_video().")
+    # Keep both poster segments inside the video duration.
+    if len(posters) == 2:
+        question_seconds = min(
+            max(1, question_seconds),
+            max(1, duration - 2),
+        )
 
     imgs = [
         Image.open(p).convert("RGB").resize((W, H))
@@ -299,22 +306,23 @@ def compose_video(
 
     audio = None
 
-    selected_music = (
-        Path(music_path)
-        if music_path
-        else _next_music()
-    )
-
-    if selected_music and selected_music.is_file():
-        audio = AudioFileClip(str(selected_music))
-
-        audio = (
-            afx.audio_loop(audio, duration=duration)
-            .volumex(0.35)
-            .audio_fadeout(1.5)
+    if include_audio:
+        selected_music = (
+            Path(music_path)
+            if music_path
+            else _next_music()
         )
 
-        clip = clip.set_audio(audio)
+        if selected_music and selected_music.is_file():
+            audio = AudioFileClip(str(selected_music))
+
+            audio = (
+                afx.audio_loop(audio, duration=duration)
+                .volumex(0.35)
+                .audio_fadeout(1.5)
+            )
+
+            clip = clip.set_audio(audio)
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -324,17 +332,17 @@ def compose_video(
             str(out_path),
             fps=fps,
             codec="libx264",
-            audio_codec="aac",
-            audio_fps=48000,
-            audio_bitrate="128k",
+            audio=bool(audio),
+            audio_codec="aac" if audio else None,
+            audio_fps=48000 if audio else None,
+            audio_bitrate="128k" if audio else None,
             preset="medium",
             threads=2,
             logger=None,
             ffmpeg_params=[
-                "-pix_fmt", "yuv420p",
-                "-movflags", "+faststart",
-                "-ac", "2"
-            ],
+                              "-pix_fmt", "yuv420p",
+                              "-movflags", "+faststart",
+                          ] + (["-ac", "2"] if audio else []),
         )
     finally:
         clip.close()
