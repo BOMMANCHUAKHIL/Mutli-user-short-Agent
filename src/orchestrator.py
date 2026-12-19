@@ -13,7 +13,13 @@ from .poster_composer import render_html,CUSTOM_STARTER
 from .reviewer_agent import find_mismatches
 from .telugu_generator import ContentGenerator, TABLE_ROWS_NEEDED
 from .video_composer import compose_video, _next_music
-from .video_store import save_video
+from .video_store import (
+    save_video,
+    ensure_music_library,
+    download_music_track,
+    get_user_music_index,
+    advance_user_music_index,
+)
 from .youtube_uploader import upload_short, YouTubeRestrictedError
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "output"
@@ -104,6 +110,8 @@ class ShortsOrchestrator:
             subscribe_gif: str | None = None,
             custom_num_images: int = 0,
             requires_images: bool = True,
+            supabase_client=None,
+            user_id: str | None = None,
 
 
     ):
@@ -136,6 +144,10 @@ class ShortsOrchestrator:
             self.cfg.get("allow_ai_fallback", True)
         )
         self.sources: list[str] = []
+
+        # Supabase user storage and music rotation
+        self.supabase_client = supabase_client
+        self.user_id = user_id
 
     # ── per-mode builders: return (list of html strings, content) ──────
     def _fetch(self, pairs):
@@ -356,16 +368,38 @@ class ShortsOrchestrator:
         if self.facebook_profile_pic and not facebook_profile_path:
             result["errors"].append("Facebook profile picture could not be loaded.")
 
-        # Use the same music track for both platform videos
-        shared_music = _next_music()
+        # Select one music track for both platform videos.
+        music_tracks = []
+        music_index = None
 
-        # Common video settings
+        if self.supabase_client and self.user_id:
+            music_tracks = ensure_music_library(
+                self.supabase_client,
+                ROOT / "assets" / "music",
+            )
+
+            music_index = get_user_music_index(
+                self.supabase_client,
+                self.user_id,
+            ) % len(music_tracks)
+
+            shared_music = download_music_track(
+                self.supabase_client,
+                music_tracks[music_index],
+                OUT / "music_cache",
+            )
+        else:
+            # Legacy local fallback
+            shared_music = _next_music()
+
+        # Common settings for YouTube and Facebook.
         common_video_settings = {
-            "duration": int(self.cfg["duration"]),
+            "duration": 10,
             "fps": int(self.cfg["fps"]),
             "countdown_first": (mode == "puzzle"),
-            "question_seconds": int(self.cfg["question_seconds"]),
+            "question_seconds": 8,
             "music_path": shared_music,
+            "include_audio": True,
         }
 
         # ------------------------------------
@@ -468,5 +502,54 @@ class ShortsOrchestrator:
             raise RuntimeError(
                 "All uploads failed: " + "; ".join(result["errors"])
             )
+
+        # At least one platform upload succeeded.
+        upload_succeeded = bool(
+            result["youtube_url"]
+            or result["facebook_video_id"]
+        )
+
+        if upload_succeeded and self.supabase_client and self.user_id:
+
+            # Create a separate 45-second video without music.
+            try:
+                archive_video = compose_video(
+                    posters=posters,
+                    out_path=OUT / "videos" / f"{stamp}_archive.mp4",
+                    duration=45,
+                    fps=int(self.cfg["fps"]),
+                    countdown_first=(mode == "puzzle"),
+                    question_seconds=8,
+                    music_path=None,
+                    include_audio=False,
+                )
+
+                archive_remote_path = save_video(
+                    self.supabase_client,
+                    self.user_id,
+                    str(archive_video),
+                )
+
+                result["archive_video"] = archive_remote_path
+
+            except Exception as exc:
+                # Archive failure must not undo a successful platform upload.
+                result["errors"].append(
+                    f"archive: {str(exc)[:300]}"
+                )
+
+            # Advance only after a successful YouTube or Facebook upload.
+            if music_index is not None:
+                try:
+                    result["music_index"] = advance_user_music_index(
+                        self.supabase_client,
+                        self.user_id,
+                        len(music_tracks),
+                        music_index,
+                    )
+                except Exception as exc:
+                    result["errors"].append(
+                        f"music_rotation: {str(exc)[:300]}"
+                    )
 
         return result

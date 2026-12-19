@@ -177,6 +177,8 @@ def run_multi_user_cycle():
                 facebook_watermark=user.get("facebook_watermark") or "",
                 enable_youtube=user.get("enable_youtube", True),
                 enable_facebook=user.get("enable_facebook", True),
+                supabase_client=sb,
+                user_id=user["user_id"],
             )
 
             r = orch.run_cycle()

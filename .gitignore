@@ -18,3 +18,7 @@ secrets.toml
 !.env.example
 secrets.toml
 .streamlit/secrets.toml
+
+.idea/
+
+.idea/
