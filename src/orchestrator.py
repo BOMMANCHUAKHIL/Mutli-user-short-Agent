@@ -26,7 +26,7 @@ OUT = ROOT / "output"
 
 
 def load_config() -> dict:
-    defaults = {"duration": 15, "fps": 24, "privacy": "public",
+    defaults = {"duration": 10, "fps": 24, "privacy": "public",
                 "allow_ai_fallback": True, "question_seconds": 10}
     try:
         defaults.update(json.loads((ROOT / "config.json").read_text()))
@@ -264,37 +264,167 @@ class ShortsOrchestrator:
             return c.get("images", [])
         return []
 
-    # ── new builder ────────────────────────────────────────────────────────
     def _build_custom(self, c: dict):
-        images = c.get("images") or []
+        from .custom_python import apply_custom_python
+        import math
 
-        if self.requires_images and images:
-            res = self._fetch([(img["query"], img["alt"]) for img in images])
-            if not all(res):
-                missing = [images[i]["label"] for i, r in enumerate(res) if not r]
-                raise RuntimeError("could not fetch images for: " + ", ".join(missing))
-            image_uris = [to_data_uri(r["bytes"]) for r in res]
-            labels = [img["label"] for img in images]
+        context = dict(c) if isinstance(c, dict) else {}
+
+        context.setdefault("title", "")
+        context.setdefault("text", "")
+        context.setdefault("caption", "")
+        context.setdefault("hashtags", [])
+        context.setdefault("watermark", self.watermark)
+        context.setdefault("images", [])
+        context.setdefault("labels", [])
+        context["is_custom"] = True
+
+        # Execute custom Python exactly once.
+        context = apply_custom_python(context, self.custom_python)
+
+        scenes = context.get("scenes")
+
+        # Single-poster mode is also processed through image preparation.
+        if not scenes:
+            scenes = [{
+                "title": context.get("title", ""),
+                "text": context.get("text", ""),
+                "images": context.get("images", []),
+                "labels": context.get("labels", []),
+            }]
+
+            single_poster = True
         else:
-            image_uris, labels = [], []
+            single_poster = False
 
-        ctx = {
-            "title": c["title"],
-            "text": c["text"],
-            "caption": c["caption"],
-            "hashtags": c["hashtags"],
-            "watermark": self.watermark,
-            "images": image_uris,
-            "labels": labels,
-        }
-        return [
-            render_html(
-                "custom",
-                ctx,
-                self.html_template or CUSTOM_STARTER,
-                self.custom_python
+        if not isinstance(scenes, list) or len(scenes) > 20:
+            raise ValueError(
+                "Scenes must be a list containing 1 to 20 scenes."
             )
-        ]
+
+        htmls = []
+        durations = []
+
+        for index, scene in enumerate(scenes):
+
+            if not isinstance(scene, dict):
+                raise ValueError(
+                    f"Scene {index + 1} must be a dictionary."
+                )
+
+            scene_context = dict(context)
+            scene_context.pop("scenes", None)
+            scene_context.update(scene)
+
+            # Validate and fetch this scene's own images.
+            raw_images = scene_context.get("images") or []
+
+            if not isinstance(raw_images, list):
+                raise ValueError(
+                    f"Scene {index + 1}: images must be a list."
+                )
+
+            image_items = []
+
+            for item in raw_images:
+                if not isinstance(item, dict):
+                    raise ValueError(
+                        f"Scene {index + 1}: invalid image item."
+                    )
+
+                label = str(item.get("label") or "").strip()
+                query = str(item.get("query") or "").strip()
+                alt = str(item.get("alt") or "").strip()
+
+                if not label or not query:
+                    raise ValueError(
+                        f"Scene {index + 1}: image needs label and query."
+                    )
+
+                image_items.append({
+                    "label": label,
+                    "query": query,
+                    "alt": alt,
+                })
+
+            if image_items:
+                bad = find_mismatches(
+                    self.pool,
+                    self.language,
+                    image_items
+                )
+
+                if bad:
+                    raise RuntimeError(
+                        f"Scene {index + 1}: image verification failed."
+                    )
+
+                results = self._fetch([
+                    (item["query"], item["alt"])
+                    for item in image_items
+                ])
+
+                if len(results) != len(image_items) or not all(results):
+                    raise RuntimeError(
+                        f"Scene {index + 1}: could not fetch all images."
+                    )
+
+                scene_context["images"] = [
+                    to_data_uri(result["bytes"])
+                    for result in results
+                ]
+
+                scene_context["labels"] = [
+                    item["label"]
+                    for item in image_items
+                ]
+
+            else:
+                scene_context["images"] = []
+
+            # Multi-scene durations.
+            if not single_poster:
+                scene_duration = scene.get("duration", 0)
+
+                if isinstance(scene_duration, bool):
+                    raise ValueError(
+                        f"Scene {index + 1} has an invalid duration."
+                    )
+
+                try:
+                    scene_duration = float(scene_duration)
+                except (TypeError, ValueError):
+                    raise ValueError(
+                        f"Scene {index + 1} has an invalid duration."
+                    )
+
+                if not math.isfinite(scene_duration) or scene_duration <= 0:
+                    raise ValueError(
+                        f"Scene {index + 1} duration must be positive."
+                    )
+
+                durations.append(scene_duration)
+
+            scene_context.pop("duration", None)
+
+            htmls.append(
+                render_html(
+                    "custom",
+                    scene_context,
+                    self.html_template,
+                    None
+                )
+            )
+
+        self._last_custom_scene_durations = (
+            None if single_poster else durations
+        )
+
+        return htmls
+
+        self._last_custom_scene_durations = durations
+
+        return htmls
 
     # ── main entry ─────────────────────────────────────────────────────
     def run_cycle(self) -> dict:
@@ -321,7 +451,17 @@ class ShortsOrchestrator:
             "puzzle": self._build_puzzle,
             "custom": self._build_custom,
         }[mode]
+
         htmls = builder(content)
+
+        scene_durations = None
+
+        if mode == "custom":
+            scene_durations = getattr(
+                self,
+                "_last_custom_scene_durations",
+                None
+            )
 
         stamp = time.strftime("%Y%m%d-%H%M%S")
 
@@ -330,15 +470,30 @@ class ShortsOrchestrator:
             for i, h in enumerate(htmls)
         ])
 
-        tags = content["hashtags"] + ["#Shorts"]
+        raw_tags = content.get("hashtags", [])
+
+        if isinstance(raw_tags, str):
+            tags = raw_tags.split()
+        elif isinstance(raw_tags, (list, tuple)):
+            tags = [str(tag) for tag in raw_tags]
+        else:
+            tags = []
+
+        if "#Shorts" not in tags:
+            tags.append("#Shorts")
+
+        caption = str(content.get("caption", "") or "")
 
         description = (
-            f"{content['caption']}\n\n{' '.join(tags)}"
+            f"{caption}\n\n{' '.join(tags)}"
         ).strip()
 
         result = {
             "mode": mode,
-            "title": content["yt_title"],
+            "title": content.get(
+                "yt_title",
+                content.get("title", "New Short")
+            ),
             "video": None,
             "youtube_video": None,
             "youtube_token_json": None,
@@ -378,16 +533,20 @@ class ShortsOrchestrator:
                 ROOT / "assets" / "music",
             )
 
-            music_index = get_user_music_index(
-                self.supabase_client,
-                self.user_id,
-            ) % len(music_tracks)
+            if music_tracks:
+                music_index = get_user_music_index(
+                    self.supabase_client,
+                    self.user_id,
+                ) % len(music_tracks)
 
-            shared_music = download_music_track(
-                self.supabase_client,
-                music_tracks[music_index],
-                OUT / "music_cache",
-            )
+                shared_music = download_music_track(
+                    self.supabase_client,
+                    music_tracks[music_index],
+                    OUT / "music_cache",
+                )
+            else:
+                music_index = None
+                shared_music = _next_music()
         else:
             # Legacy local fallback
             shared_music = _next_music()
@@ -395,11 +554,13 @@ class ShortsOrchestrator:
         # Common settings for YouTube and Facebook.
         common_video_settings = {
             "duration": 10,
-            "fps": int(self.cfg["fps"]),
-            "countdown_first": (mode == "puzzle"),
-            "question_seconds": 8,
+            "fps": int(self.cfg.get("fps", 30)),
+            "countdown_first": mode == "puzzle",
+            "question_seconds": 7,
+            "puzzle_mode": mode == "puzzle",
             "music_path": shared_music,
             "include_audio": True,
+            "scene_durations": scene_durations,
         }
 
         # ------------------------------------
@@ -424,7 +585,7 @@ class ShortsOrchestrator:
                 youtube_url, updated_youtube_token = upload_short(
                     self.yt_token,
                     str(youtube_video),
-                    content["yt_title"],
+                    result["title"],
                     description,
                     tags,
                     self.cfg["privacy"],
@@ -513,15 +674,18 @@ class ShortsOrchestrator:
 
             # Create a separate 45-second video without music.
             try:
+                # Create a separate 10-second archive without music.
                 archive_video = compose_video(
                     posters=posters,
                     out_path=OUT / "videos" / f"{stamp}_archive.mp4",
-                    duration=45,
-                    fps=int(self.cfg["fps"]),
+                    duration=10,
+                    fps=int(self.cfg.get("fps", 30)),
                     countdown_first=(mode == "puzzle"),
-                    question_seconds=8,
+                    question_seconds=7,
+                    puzzle_mode=(mode == "puzzle"),
                     music_path=None,
                     include_audio=False,
+                    scene_durations=scene_durations,
                 )
 
                 archive_remote_path = save_video(

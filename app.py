@@ -81,7 +81,24 @@ DEFAULT_SYSTEM_PROMPT = (
     "Every image query must describe exactly what the label says."
 )
 DEFAULT_CUSTOM_PYTHON = '''def process(context):
-    """Modify `context` before the poster is rendered. Return the dict."""
+    context["scenes"] = [
+        {
+            "title": "Introduction",
+            "text": "Welcome to today's video",
+            "duration": 3
+        },
+        {
+            "title": "Main Fact",
+            "text": "Here is something amazing",
+            "duration": 4
+        },
+        {
+            "title": "Conclusion",
+            "text": "Follow for more facts",
+            "duration": 3
+        }
+    ]
+
     return context
 '''
 MODES = {
@@ -139,7 +156,10 @@ def mock_context(mode: str, num_images: int = 0) -> dict:
         "watermark": "@yourchannel", "images": images, "labels": labels,
     }
 
-
+st.info(
+    "Preview shows one poster. It does not represent the complete "
+    "10-second video timeline, music, platform branding or scene transitions."
+)
 def show_preview(page_html: str):
     src = htmllib.escape(page_html, quote=True)
     components.html(
@@ -252,8 +272,198 @@ with tab_template:
         else:
             html_template = None
 
+
     elif content_mode == "custom":
-        st.subheader("🧩 Custom template")
+
+        st.subheader("🧩 Custom Video Builder")
+
+        st.success(
+
+            "Create almost any kind of Shorts poster: educational content, "
+
+            "facts, comparisons, quotes, product showcases, stories, "
+
+            "rankings, tutorials and more."
+
+        )
+
+        with st.expander("📘 HTML Template Guide — Read this first", expanded=True):
+
+            st.markdown("""
+
+            ### What does HTML do?
+
+
+            HTML + CSS controls the appearance of your poster:
+
+
+            - Text position, size and colors.
+
+            - Backgrounds, gradients and borders.
+
+            - Images and image captions.
+
+            - Cards, tables, grids and layouts.
+
+            - Animations and visual effects supported by the renderer.
+
+
+            ### Available default variables
+
+
+            | Variable | Purpose |
+
+            |---|---|
+
+            | `title` | Main heading |
+
+            | `text` | Main content |
+
+            | `caption` | Supporting caption |
+
+            | `hashtags` | List of hashtags |
+
+            | `watermark` | Channel watermark |
+
+            | `images` | List of image data URIs |
+
+            | `labels` | Image captions |
+
+
+            You can also create your own variables using Custom Python.
+
+
+            ### Useful Jinja syntax
+
+
+            **Display a variable:**
+
+
+            ```html
+
+            <h1>{{ title }}</h1>
+
+            <p>{{ text }}</p>
+
+            ```
+
+
+            **Display optional content:**
+
+
+            ```html
+
+            {% if caption %}
+
+              <p>{{ caption }}</p>
+
+            {% endif %}
+
+            ```
+
+
+            **Loop through images:**
+
+
+            ```html
+
+            {% for img in images %}
+
+              <img src="{{ img }}">
+
+            {% endfor %}
+
+            ```
+
+
+            **Loop through a custom list:**
+
+
+            ```html
+
+            {% for item in facts %}
+
+              <div>{{ item }}</div>
+
+            {% endfor %}
+
+            ```
+
+
+            ### Important
+
+
+            - Use Jinja `{{ variable }}` to display Python context values.
+
+            - Use `{% if %}` and `{% for %}` for conditional layouts and loops.
+
+            - Use CSS for the visual design.
+
+            - Your poster canvas is 1080 × 1920 pixels.
+
+            - Image URLs supplied by the pipeline are data URIs.
+
+            - Avoid external network requests and JavaScript dependencies.
+
+            """)
+
+        custom_num_images = st.number_input(
+
+            "Number of images your template needs (0 = text-only)",
+
+            min_value=0,
+
+            max_value=20,
+
+            value=custom_num_images,
+
+            key="custom_template_image_count",
+
+            help="Choose how many images the content generator should provide."
+
+        )
+
+        st.markdown("### 🎨 Your HTML Design")
+
+        st.caption(
+
+            "Create your own design or modify the starter template. "
+
+            "Your HTML controls the poster appearance."
+
+        )
+
+        html_template = st.text_area(
+
+            "HTML + CSS + Jinja Template",
+
+            value=html_template or CUSTOM_STARTER,
+
+            height=500,
+
+            key="custom_html_template"
+
+        )
+
+        with st.expander("💡 HTML design ideas"):
+
+            st.markdown("""
+
+            - **Educational:** Large heading, illustration and 3 facts.
+
+            - **Comparison:** Two-column layout with advantages and disadvantages.
+
+            - **Top 5:** Numbered cards with images and descriptions.
+
+            - **Motivation:** Large quote, background image and author.
+
+            - **Product showcase:** Product image, name, features and price.
+
+            - **Storytelling:** Main image, headline and short story.
+
+            - **Science facts:** Large numbers, illustrations and explanations.
+
+            """)
 
         st.markdown(
             "Variables received: `title`, `text`, `caption`, "
@@ -285,7 +495,119 @@ with tab_template:
     st.divider()
 
     # Custom Python — always visible
-    st.subheader("🐍 Custom Python Code")
+    # ── CUSTOM PYTHON GUIDE ──
+
+    st.subheader("🐍 Custom Python Processor")
+
+    st.success(
+        "Python prepares your content before HTML renders the poster. "
+        "You can add new fields, change text, prepare lists and control "
+        "which information your HTML receives."
+    )
+
+    with st.expander("📘 Python Guide — How to use process(context)", expanded=True):
+
+        st.markdown("""
+        ### Required function
+
+        Your code must define:
+
+        ```python
+        def process(context):
+            return context
+        ```
+
+        `context` is a dictionary containing the generated content.
+
+        ### Example 1 — Change the title
+
+        ```python
+        def process(context):
+    context["title"] = "Amazing Facts"
+    context["caption"] = "Did you know?"
+
+    context["scenes"] = [
+        {
+            "title": "Introduction",
+            "text": "Welcome to today's video",
+            "duration": 3
+        },
+        {
+            "title": "Main Fact",
+            "text": "Here is something amazing",
+            "duration": 4
+        },
+        {
+            "title": "Conclusion",
+            "text": "Follow for more facts",
+            "duration": 3
+        }
+    ]
+
+    return context
+        ```
+
+        ### Example 2 — Create your own fields
+
+        ```python
+        def process(context):
+            context["heading"] = "5 Amazing Facts"
+            context["facts"] = [
+                "Fact number one",
+                "Fact number two",
+                "Fact number three"
+            ]
+            return context
+        ```
+
+        Your HTML can then use:
+
+        ```html
+        <h1>{{ heading }}</h1>
+
+        {% for fact in facts %}
+          <div>{{ fact }}</div>
+        {% endfor %}
+        ```
+
+        ### Example 3 — Format existing text
+
+        ```python
+        def process(context):
+            context["title"] = str(context.get("title", "")).upper()
+            context["caption"] = "Did you know?"
+            return context
+        ```
+
+        ### Example 4 — Add a visual label
+
+        ```python
+        def process(context):
+            context["badge"] = "DID YOU KNOW"
+            context["subtitle"] = "Interesting science facts"
+            return context
+        ```
+
+        Then use `{{ badge }}` and `{{ subtitle }}` in HTML.
+
+        ### Important Python rules
+
+        - Always define `process(context)`.
+        - Always return the modified dictionary.
+        - Do not assume imports are allowed.
+        - Use only functions and operations permitted by the Python sandbox.
+        - Python prepares data; HTML/CSS creates the visual design.
+        - Do not use network access, file access or external APIs.
+        """)
+
+    st.markdown("### Your Python Code")
+
+    custom_python = st.text_area(
+        "Python — process(context) -> dict",
+        value=custom_python or DEFAULT_CUSTOM_PYTHON,
+        height=450,
+        key="custom_python_code"
+    )
 
     st.markdown(
         "Write your Python logic here. "

@@ -190,28 +190,85 @@ def _draw_branding(
 def compose_video(
     posters: list[Path],
     out_path: Path,
-    duration: int = 15,
-    fps: int = 24,
+    duration: int = 10,
+    fps: int = 30,
     countdown_first: bool = False,
-    question_seconds: int = 10,
+    question_seconds: int = 7,
+    puzzle_mode: bool = False,
+    scene_durations: list[float] | None = None,
     profile_pic_path: str | None = None,
     branding_title: str = "",
     subscribe_gif_path: str | None = None,
     watermark_text: str = "",
     music_path: str | Path | None = None,
     include_audio: bool = True,
+    music_volume: float = 0.35,
 ) -> Path:
 
     from moviepy.editor import AudioFileClip, VideoClip, afx
 
     if not posters:
         raise ValueError("No posters supplied to compose_video().")
-    # Keep both poster segments inside the video duration.
-    if len(posters) == 2:
-        question_seconds = min(
-            max(1, question_seconds),
-            max(1, duration - 2),
+
+    # All generated videos have a 10-second default duration.
+    duration = max(1, int(duration))
+
+    # Only puzzle videos use question + answer segments.
+    # Generic timed poster scenes.
+    # Explicit durations work for any content type.
+    if scene_durations is not None:
+        if len(scene_durations) != len(posters):
+            raise ValueError(
+                "scene_durations must contain one duration per poster."
+            )
+
+        durations = [max(0.0, float(value)) for value in scene_durations]
+
+        if not any(durations):
+            raise ValueError("At least one scene duration must be positive.")
+
+        # Scale durations to fit the final video exactly.
+        total = sum(durations)
+        durations = [value * duration / total for value in durations]
+
+    elif puzzle_mode and len(posters) >= 2:
+        # Backwards compatibility for existing puzzle videos.
+        question_seconds = max(
+            1,
+            min(int(question_seconds), duration - 1)
         )
+        durations = [
+            float(question_seconds),
+            float(duration - question_seconds)
+        ]
+
+        # Any additional posters share the remaining time.
+        if len(posters) > 2:
+            extra = durations[1] / (len(posters) - 1)
+            durations = [durations[0]] + [
+                extra for _ in posters[1:]
+            ]
+
+    else:
+        # Generic multi-scene videos.
+        each = duration / len(posters)
+        durations = [each] * len(posters)
+
+    scene_boundaries = []
+    elapsed = 0.0
+
+    for scene_duration in durations:
+        scene_boundaries.append((elapsed, elapsed + scene_duration))
+        elapsed += scene_duration
+    use_answer_reveal = puzzle_mode and len(posters) >= 2
+
+    if use_answer_reveal:
+        question_seconds = max(
+            1,
+            min(int(question_seconds), duration - 1)
+        )
+    else:
+        question_seconds = duration
 
     imgs = [
         Image.open(p).convert("RGB").resize((W, H))
@@ -225,17 +282,17 @@ def compose_video(
 
     def frame(t: float):
 
-        if len(imgs) == 2:
-            seg = 0 if t < question_seconds else 1
-            seg_t = t if seg == 0 else t - question_seconds
+        # Find the active scene.
+        seg = len(posters) - 1
 
-            seg_len = (
-                question_seconds
-                if seg == 0
-                else duration - question_seconds
-            )
-        else:
-            seg, seg_t, seg_len = 0, t, duration
+        for index, (start, end) in enumerate(scene_boundaries):
+            if t < end or index == len(scene_boundaries) - 1:
+                seg = index
+                break
+
+        seg_start, seg_end = scene_boundaries[seg]
+        seg_t = max(0.0, t - seg_start)
+        seg_len = max(0.1, seg_end - seg_start)
 
         # --- Zoom Effect on Original Poster ---
         zoom = 1.0 + 0.06 * (seg_t / max(seg_len, 0.1))
@@ -265,8 +322,8 @@ def compose_video(
         im = canvas.convert("RGBA")
 
         # --- Countdown Timer (Puzzle Mode) ---
-        if countdown_first and seg == 0:
-            left = max(1, int(question_seconds - t) + 1)
+        if countdown_first and  seg == 0:
+            left = max(1, question_seconds - int(t))
             d = ImageDraw.Draw(im)
             # Moved down so it sits nicely inside the poster area
             cx, cy, r = W - 120, top_bar_h + 120, 80
@@ -318,7 +375,7 @@ def compose_video(
 
             audio = (
                 afx.audio_loop(audio, duration=duration)
-                .volumex(0.35)
+                .volumex(max(0.0, min(1.0, music_volume)))
                 .audio_fadeout(1.5)
             )
 

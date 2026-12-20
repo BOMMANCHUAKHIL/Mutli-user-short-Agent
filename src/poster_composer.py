@@ -107,7 +107,9 @@ p{font-size:38px;line-height:1.5;text-align:center;margin-top:24px}
 </style></head><body><div class="wrap">
 <h1>{{ title|clean_label }}</h1>
 {% if images %}<div class="images">
-{% for img in images %}<figure><img src="{{ img }}"><figcaption>{{ labels[loop.index0]|clean_label }}</figcaption></figure>{% endfor %}
+{% for img in images %}<figure><img src="{{ img }}"><figcaption>
+    {{ labels[loop.index0]|clean_label if loop.index0 < labels|length else '' }}
+</figcaption></figure>{% endfor %}
 </div>{% endif %}
 <p>{{ text }}</p>
 <div class="tags">{{ hashtags|join(' ') }}</div>
@@ -123,19 +125,49 @@ def render_html(
     custom_template: str | None = None,
     custom_python: str | None = None,
 ) -> str:
-    """Render a poster.
+    """Apply optional custom Python and render one HTML poster."""
 
-    • Custom HTML template (Jinja) is used for **table mode only**.
-    • Custom Python (`def process(context) -> dict`) runs **for all modes**,
-      before the template is rendered.
-    """
-    ctx = dict(context)
+    if mode not in BUILTIN:
+        raise ValueError(f"Unsupported poster mode: {mode}")
+
+    ctx = dict(context) if isinstance(context, dict) else {}
+
+    # Custom Python can add, remove or modify any context fields.
     if custom_python and custom_python.strip():
         ctx = apply_custom_python(ctx, custom_python)
 
+    if not isinstance(ctx, dict):
+        raise TypeError("Custom Python must return a dictionary context.")
+
+    # Defaults for the built-in Custom Starter.
+    ctx.setdefault("title", "")
+    ctx.setdefault("text", "")
+    ctx.setdefault("caption", "")
+    ctx.setdefault("watermark", "")
+    ctx.setdefault("images", [])
+    ctx.setdefault("labels", [])
+    ctx.setdefault("hashtags", [])
+
+    # Normalize fields expected to be lists by the starter template.
+    for key in ("images", "labels", "hashtags"):
+        value = ctx.get(key)
+        if value is None:
+            ctx[key] = []
+        elif isinstance(value, str):
+            ctx[key] = [value] if key != "hashtags" else value.split()
+        elif not isinstance(value, (list, tuple)):
+            ctx[key] = [value]
+        else:
+            ctx[key] = list(value)
+
     src = (
         custom_template.strip()
-        if (mode in ("table", "custom") and custom_template and custom_template.strip())
+        if (
+            mode in ("table", "custom")
+            and custom_template
+            and custom_template.strip()
+        )
         else BUILTIN[mode]
     )
+
     return _env.from_string(src).render(**ctx)
