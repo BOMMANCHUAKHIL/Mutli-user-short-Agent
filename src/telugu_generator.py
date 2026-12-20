@@ -298,7 +298,7 @@ class ContentGenerator:
             f"Could not generate valid {mode} content in {self.language}: {last}"
         )
 
-    # ── extend _visible_fields ─────────────────────────────────────────────
+
     def _visible_fields(self, c: dict) -> list[str]:
         out = [c.get("title", ""), c.get("caption", ""), c.get("yt_title", "")]
         if c["mode"] == "table":
